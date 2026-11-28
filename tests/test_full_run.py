@@ -169,3 +169,47 @@ def test_a_case_result_keeps_what_each_tool_returned(monkeypatch):
     assert result["evidence"]["wikipedia"].startswith("Sitime (band)")
     assert len(result["evidence"]["wikipedia"]) == 1500
     assert result["failed_tools"] == ["sec_edgar"]
+
+
+# ── a compliance outage is not a result ───────────────────────────────────────
+
+def _outage_final():
+    return {"termination_reason": "escalated", "tool_results": [], "handoff": {
+        "compliance_verdict": {"verdict": "escalate", "reasons": ["[Compliance Error] Connection error."]},
+        "escalation": {"reason": "Compliance check could not run (Connection error.)"}}}
+
+
+def _graph_returning(monkeypatch, finals):
+    import agent.graph
+    calls = []
+
+    class _Graph:
+        async def ainvoke(self, state):
+            calls.append(1)
+            return finals[min(len(calls) - 1, len(finals) - 1)]
+    monkeypatch.setattr(agent.graph, "graph", _Graph())
+    return calls
+
+
+def test_an_outage_is_retried_once_and_the_real_answer_recorded(tmp_path, monkeypatch):
+    import asyncio
+    monkeypatch.setattr(run_full, "RUNS_DIR", tmp_path)
+    real = {"termination_reason": "escalated", "tool_results": [],
+            "handoff": {"compliance_verdict": {"verdict": "escalate", "reasons": ["4.02 on the annual statements"]},
+                        "escalation": {"reason": "non-reliance"}}}
+    calls = _graph_returning(monkeypatch, [_outage_final(), real])
+    cases = run_full.load_live_eval_set()[:1]
+    done = asyncio.run(run_full.run_arm_resumable(cases, "multi"))
+    assert len(calls) == 2
+    assert done[cases[0]["id"]]["escalation_reason"] == "non-reliance"
+
+
+def test_a_persistent_outage_is_not_checkpointed_and_stops_the_arm(tmp_path, monkeypatch, capsys):
+    import asyncio
+    monkeypatch.setattr(run_full, "RUNS_DIR", tmp_path)
+    calls = _graph_returning(monkeypatch, [_outage_final()])
+    cases = run_full.load_live_eval_set()[:6]
+    done = asyncio.run(run_full.run_arm_resumable(cases, "multi"))
+    assert done == {} and run_full._load_checkpoint("multi") == {}      # nothing scored as an escalation
+    assert len(calls) == 2 * run_full.MAX_CONSECUTIVE_OUTAGES            # stopped after 3 cases, not all 6
+    assert "re-run the same command to resume" in capsys.readouterr().out

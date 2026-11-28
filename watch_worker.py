@@ -49,21 +49,9 @@ class RefreshFailed(Exception):
 
 
 def _infrastructure_failure(final: dict) -> str | None:
-    """Why a run ended for reasons unrelated to the company, or None.
-
-    When compliance cannot run (API credit exhausted, auth, rate limit, network)
-    it escalates by design — interactively, never shipping an unverified brief
-    is right. But for the worker that "escalation" is an outage, not a
-    compliance finding: saved as one, a credit outage in Oct–Nov 2026 filled
-    every company's timeline with 34 identical escalations and consumed the
-    signals that triggered them.
-    """
-    from agent.nodes.agents import COMPLIANCE_ERROR
-    verdict = (final.get("handoff") or {}).get("compliance_verdict") or {}
-    for reason in verdict.get("reasons") or []:
-        if str(reason).startswith(COMPLIANCE_ERROR):
-            return str(reason)
-    return None
+    """An outage, not a compliance finding — see `compliance_outage`."""
+    from agent.nodes.agents import compliance_outage
+    return compliance_outage(final)
 
 
 async def _refresh(company: dict, signal: dict, previous: dict | None) -> tuple[dict, str | None]:

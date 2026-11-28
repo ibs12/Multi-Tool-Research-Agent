@@ -107,13 +107,27 @@ def _append_checkpoint(arm: str, case_id: str, result: dict) -> None:
         f.write(json.dumps({"case_id": case_id, "result": result}) + "\n")
 
 
+class CaseOutage(Exception):
+    """The case could not be judged — compliance never ran. Not a result."""
+
+
+MAX_CONSECUTIVE_OUTAGES = 3
+
+
 async def _run_case(case: dict, arm: str) -> dict:
     from agent.graph import graph
+    from agent.nodes.agents import compliance_outage
     from agent.nodes.synthesis import synthesis_node
     from agent.state import make_initial_state
 
     query = f"Analyse {case['company']} {case['period']} financial results"
     final = await graph.ainvoke(make_initial_state(query, agent_mode=arm))
+    # Compliance's fail-safe escalates when its own API call fails. Scored as an
+    # escalation that is a wrong answer the system never gave (two clear cases
+    # on 2026-11-27, eight on 2026-10-10) — so it is an outage, to be retried.
+    outage = compliance_outage(final)
+    if outage:
+        raise CaseOutage(outage)
     # Why, not just what: an escalation or a bad figure is only interpretable
     # next to the compliance reason and the tools that failed to deliver.
     handoff = final.get("handoff") or {}
@@ -155,9 +169,26 @@ async def run_arm_resumable(cases: list[dict], arm: str) -> dict:
     todo = [c for c in cases if c["id"] not in done]
     print(f"[{arm}] {len(done)} done, {len(todo)} to run"
           + (f" ({len(stale)} re-run: answer key changed)" if stale else ""), flush=True)
+    outages = 0
     for i, case in enumerate(todo, 1):
         try:
-            result = await _run_case(case, arm)
+            try:
+                result = await _run_case(case, arm)
+            except CaseOutage:
+                result = await _run_case(case, arm)          # one immediate retry
+            outages = 0
+        except CaseOutage as e:
+            # Not checkpointed: the next run of the same command retries it.
+            outages += 1
+            print(f"[{arm}] {i}/{len(todo)} {case['id']} -> OUTAGE, not recorded "
+                  f"(will retry on resume): {str(e)[:160]}", flush=True)
+            if outages >= MAX_CONSECUTIVE_OUTAGES:
+                # Exhausted credit fails every case the same way; stop rather
+                # than walk the whole set producing nothing.
+                print(f"[{arm}] stopping: {outages} cases in a row could not reach compliance. "
+                      "Fix the cause, then re-run the same command to resume.", flush=True)
+                break
+            continue
         except Exception as e:
             result = {"terminal": "no_decision", "fields": {}, "error": str(e)}
         result["model"] = _model()
