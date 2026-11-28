@@ -45,6 +45,23 @@ RISK_ANALYST_ERROR = "[Risk Analyst Error]"
 COMPLIANCE_ERROR   = "[Compliance Error]"
 
 
+def compliance_outage(final: dict) -> str | None:
+    """Why compliance could not run at all, or None.
+
+    When the compliance call itself fails (API credit exhausted, auth, rate
+    limit, network) the checker escalates by design — an interactive run must
+    never ship an unverified brief. But that escalation is an outage, not a
+    finding, and anything that records outcomes has to tell the two apart: the
+    watchlist worker (a credit outage once stored 34 false escalations) and the
+    eval runner (a connection error once scored two clear cases as escalated).
+    """
+    verdict = (final.get("handoff") or {}).get("compliance_verdict") or {}
+    for reason in verdict.get("reasons") or []:
+        if str(reason).startswith(COMPLIANCE_ERROR):
+            return str(reason)
+    return None
+
+
 # ── Tool schemas (structured verdicts) ────────────────────────────────────────
 
 ASSESS_RISK_SCHEMA = {
